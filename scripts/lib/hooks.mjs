@@ -15,8 +15,8 @@ import { tmpdir, userInfo } from 'node:os';
 import { extractProjectHint, resolveProjectBinding } from './project-policy.mjs';
 import { ReqallClient, endSubscription, readSettings, resolveApiUrl, sessionLabel } from './reqall.mjs';
 import {
-  beginTurn, bindProject, carryOver, delegateNote, fileNote, noteReqall, noteWork, reqallCall, saveRequest, statusText, toolClass,
-  toolPath, turnContext,
+  beginTurn, bindProject, carryOver, delegateNote, fileNote, mergeTurn, noteReqall, noteWork, reqallCall, saveRequest,
+  selectionText, statusText, toolClass, toolPath, turnContext,
 } from './session.mjs';
 import { openStore } from './file-state.mjs';
 import { httpFetch } from './http-fetch.mjs';
@@ -51,8 +51,9 @@ export async function handle(input = {}, { env = process.env, fetch = httpFetch 
   const root = isChild ? store.read(id).parent : id;
 
   function bind(state, prompt = '') {
-    state.selected = extractProjectHint(prompt) || state.selected;
-    bindProject(state, resolveProjectBinding(cwd, env, prompt, state.selected).name);
+    const chosen = selectionText(prompt);
+    state.selected = extractProjectHint(chosen) || state.selected;
+    bindProject(state, resolveProjectBinding(cwd, env, chosen, state.selected).name);
   }
 
   switch (event) {
@@ -64,12 +65,18 @@ export async function handle(input = {}, { env = process.env, fetch = httpFetch 
       const prompt = text(input.prompt).trim();
       // Grok also submits prompts of its own when background work reports back.
       if (isChild || !prompt || /^<(system-reminder|task-notification|agent-notification|subagent-notification)\b/i.test(prompt)) return undefined;
-      await store.update(id, async (state) => {
+      const turn = await store.update(id, (state) => {
         beginTurn(state);
         bind(state, prompt);
-        const note = await turnContext(client, state, {
-          prompt, label: labelOf(id), host: HOST, settings, skills, signal: AbortSignal.timeout(12_000),
-        });
+        return structuredClone(state);
+      });
+      if (!turn) return undefined;
+      // The lookups run on a copy, so that no other hook waits for them.
+      const note = await turnContext(client, turn, {
+        prompt, label: labelOf(id), host: HOST, settings, skills, signal: AbortSignal.timeout(12_000),
+      });
+      await store.update(id, (state) => {
+        if (!mergeTurn(state, turn)) return;
         // A turn without tool calls never collected its context: keep it for the next.
         state.pending = [note, state.pending].filter(Boolean).join('\n\n').slice(0, LIMIT);
       });
@@ -81,7 +88,7 @@ export async function handle(input = {}, { env = process.env, fetch = httpFetch 
       const tool = text(input.toolName) || text(input.tool_name);
       const args = input.toolInput ?? input.tool_input ?? {};
       const path = ['read', 'edit'].includes(toolClass(tool)) ? toolPath(args) : '';
-      let note;
+      let note = Promise.resolve('');
       const pending = await store.update(root, (state) => {
         if (!state.project) bind(state);
         // Marks the file as looked up before its first await, so inside the lock; the request itself runs outside it.
@@ -149,7 +156,7 @@ export async function handle(input = {}, { env = process.env, fetch = httpFetch 
 /** Status for /reqall-status (F3). */
 export async function status(id, { env = process.env, fetch = httpFetch } = {}) {
   const { store, client, settings } = open(env, fetch);
-  const reachable = client.configured && Boolean(await client.listTools({ signal: AbortSignal.timeout(5_000) }));
+  const reachable = await client.check({ signal: AbortSignal.timeout(5_000) });
   return statusText(store.read(id), {
     host: HOST, label: labelOf(id), configured: client.configured, reachable, settings, url: resolveApiUrl(env),
   });

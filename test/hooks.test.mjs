@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -180,4 +180,28 @@ test('manifests agree, and hooks use only what Grok reads', () => {
   for (const file of ['commands', 'hooks', 'scripts', 'skills', '.mcp.json']) {
     assert.ok(readJson('package.json').files.includes(file) && existsSync(join(ROOT, file)));
   }
+});
+
+test('a slow lookup holds up no other hook, and a held lock is never written over', async (t) => {
+  const s = session(t);
+  const store = openStore(stateDir(s.options.env));
+  const { fetch } = s.options;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  s.options.fetch = async (...args) => { await gate; return fetch(...args); };
+  const prompt = s.say('Add CSV export');
+  await new Promise((resolve) => { setTimeout(resolve, 50); });
+  await store.update('s1', (state) => { state.work.push('meanwhile'); });
+  release();
+  await prompt;
+  assert.deepEqual(store.read('s1').work, ['meanwhile']);
+  assert.equal(store.read('s1').contextFor, 'acme/widgets');
+  const impatient = openStore(stateDir(s.options.env), { waitMs: 30 });
+  let done;
+  const holder = store.update('s1', () => { done = impatient.update('s1', () => 'ran'); });
+  await holder;
+  assert.equal(await done, 'ran', 'waits for the lock');
+  const lock = readdirSync(stateDir(s.options.env)).find((name) => name.endsWith('.json') && !name.startsWith('tools-')).concat('.lock');
+  mkdirSync(join(stateDir(s.options.env), lock));
+  assert.equal(await impatient.update('s1', () => 'ran'), undefined);
 });

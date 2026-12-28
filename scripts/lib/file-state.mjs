@@ -3,7 +3,8 @@
  *
  * One small JSON file per session, readable only by the user, removed when the
  * session ends or after a week. A lock keeps parallel hooks from losing each
- * other's updates; when it cannot be had in time, the hook goes on without it.
+ * other's updates. It is held only while a change is made, never across a
+ * request; a hook that cannot get it in time leaves the state alone.
  */
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
@@ -42,7 +43,8 @@ export function openStore(dir, { waitMs = 3_000, staleMs = 30_000 } = {}) {
         mkdirSync(path);
         return () => { try { rmdirSync(path); } catch { /* already gone */ } };
       } catch (error) {
-        if (error?.code !== 'EEXIST' || Date.now() > deadline) return () => {};
+        if (error?.code !== 'EEXIST') return () => {}; // nothing can be stored here, so there is nothing to protect
+        if (Date.now() > deadline) return undefined;
         try {
           if (Date.now() - statSync(path).mtimeMs > staleMs) rmdirSync(path);
         } catch { /* its owner released it */ }
@@ -54,12 +56,13 @@ export function openStore(dir, { waitMs = 3_000, staleMs = 30_000 } = {}) {
   return {
     has: (id) => readJson(fileOf(id)) !== undefined,
     read: (id) => ({ ...newSession(), ...readJson(fileOf(id)) }),
-    /** Run `change` on the session's state while holding its lock, then save it. */
+    /** Run `change` on the session's state while holding its lock, then save it. Undefined, and nothing done, when another hook keeps the lock. */
     async update(id, change) {
       const unlock = await lock(id);
+      if (!unlock) return undefined;
       try {
         const state = { ...newSession(), ...readJson(fileOf(id)) };
-        const result = await change(state);
+        const result = change(state);
         writeJson(fileOf(id), state);
         return result;
       } finally {

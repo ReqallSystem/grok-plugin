@@ -99,7 +99,7 @@ Targets version 5 of the [Reqall plugin feature list](https://github.com/ReqallS
 | F10 Know what is unsaved | Partly | Writes, commands and delegated work are tracked; a decision made only in chat is not |
 | F11 Tell work from noise | Partly | Reading, read-only pipelines and routine Git and `gh` steps are ignored, by command name; a finding that touched no file is not noticed |
 | F12 Survive context loss | Partly | Context is restored after compaction; no save is asked for before it |
-| F13 Delegated agents | Yes | Binding, label and work tracking for subagents, nested ones included |
+| F13 Delegated agents | Partly | Binding, label and work tracking for subagents, nested ones included. The agent is asked to read back a record a subagent says it saved; the plugin does not check the report |
 | F14 Updates from elsewhere | Partly | Polled each prompt with `REQALL_API_KEY`; without one `reqall:context` asks the agent to |
 | F15 Triage | Yes | `reqall:triage` |
 | F16 Review | Yes | `reqall:review` |
