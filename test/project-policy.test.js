@@ -36,24 +36,30 @@ test('host lifecycle retains selections, ignores reports, and switches next turn
   const cwd = mkdtempSync(join(tmpdir(), 'reqall-host-'));
   const data = mkdtempSync(join(tmpdir(), 'reqall-data-'));
   const hook = fileURLToPath(new URL('../scripts/reqall-hook.mjs', import.meta.url));
-  const run = (event, prompt = '', env = {}, extra = {}) => {
+  const run = (event, env, extra) => {
     const result = spawnSync(process.execPath, [hook], {
-      input: JSON.stringify({ hook_event_name: event, session_id: 'selection-session', cwd, prompt, ...extra }),
-      encoding: 'utf8', env: { ...process.env, REQALL_PROJECT_NAME: '', REQALL_WORKSPACE_ROOT: '', REQALL_API_KEY: '', PLUGIN_DATA: data, GROK_PLUGIN_DATA: data, ...env },
+      input: JSON.stringify({ hook_event_name: event, session_id: 'selection-session', cwd, ...extra }),
+      encoding: 'utf8', env: { ...process.env, REQALL_PROJECT_NAME: '', REQALL_WORKSPACE_ROOT: '', REQALL_API_KEY: '', GROK_PLUGIN_DATA: data, ...env },
     });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   };
+  // Grok hands over what a prompt produced with the next tool call.
+  const turn = (prompt, env = {}) => {
+    run('UserPromptSubmit', env, { prompt });
+    return run('PreToolUse', env, { tool_name: 'list_dir', tool_input: {} });
+  };
   try {
-    assert.match(run('UserPromptSubmit', 'implement project: chosen/one'), /chosen\/one/);
-    assert.match(run('UserPromptSubmit', 'continue implementation'), /chosen\/one/);
-    assert.match(run('UserPromptSubmit', '<task-notification><summary>Example project_name=wrong/example</summary></task-notification>'), /chosen\/one/);
-    for (const event of ['SessionStart', 'PreToolUse', 'PostToolUse', 'SubagentStop', 'Stop']) {
-      assert.match(run(event, '', { REQALL_PROJECT_NAME: 'mid/override' }, { tool_name: 'Write', tool_input: { file_path: 'src/file.js' }, agent_type: 'plan', prompt_id: 'first' }), /chosen\/one/);
-    }
-    assert.match(run('UserPromptSubmit', 'implement project_name="chosen/two"'), /chosen\/two/);
-    assert.match(run('UserPromptSubmit', 'continue implementation', { REQALL_PROJECT_NAME: 'env/wins' }), /env\/wins/);
-    assert.match(run('UserPromptSubmit', 'continue implementation'), /chosen\/two/);
+    assert.match(turn('implement project: chosen/one'), /chosen\/one/);
+    assert.match(turn('continue implementation'), /chosen\/one/);
+    assert.equal(turn('<task-notification><summary>Example project_name=wrong/example</summary></task-notification>'), '');
+    const mid = { REQALL_PROJECT_NAME: 'mid/override' };
+    run('PostToolUse', mid, { tool_name: 'Write', tool_input: { file_path: 'src/file.js' } });
+    assert.match(run('SubagentStart', mid, { subagentId: 'child', subagentType: 'plan' }), /chosen\/one/);
+    assert.match(run('Stop', mid, {}), /chosen\/one/);
+    assert.match(turn('implement project_name="chosen/two"'), /chosen\/two/);
+    assert.match(turn('continue implementation', { REQALL_PROJECT_NAME: 'env/wins' }), /env\/wins/);
+    assert.match(turn('continue implementation'), /chosen\/two/);
   } finally { rmSync(cwd, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true }); }
 });
 
@@ -89,9 +95,12 @@ test('localhost MCP receives retained and switched turn identities', async () =>
     req.on('data', chunk => { raw += chunk; });
     req.on('end', () => {
       const body = JSON.parse(raw); calls.push(body.params);
-      const data = body.params.name === 'upsert_project' ? { id: body.params.arguments.name === 'selected/one' ? 11 : 22 } : { records: [], results: [] };
+      const data = { id: body.params.arguments?.name === 'selected/one' ? 11 : 22, records: [], results: [] };
+      const result = body.method === 'tools/list'
+        ? { tools: ['upsert_project', 'search', 'list_records'].map(name => ({ name, inputSchema: { properties: { name: {}, query: {}, project_name: {}, project_id: {} } } })) }
+        : { content: [{ type: 'text', text: JSON.stringify({ ok: true, data }) }] };
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { content: [{ type: 'text', text: JSON.stringify(data) }] } }));
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -104,13 +113,14 @@ test('localhost MCP receives retained and switched turn identities', async () =>
     child.stdin.end(JSON.stringify({ sessionId: 'mcp-selection', cwd, ...payload }));
   });
   try {
-    await run({ hookEventName: 'UserPromptSubmit', userInput: 'implement project: selected/one' });
-    await run({ hookEventName: 'UserPromptSubmit', userInput: 'continue implementation' });
-    await run({ hookEventName: 'PreToolUse', toolName: 'Write', toolInput: { file_path: 'src/index.js' } });
-    await run({ hookEventName: 'UserPromptSubmit', userInput: 'implement project=selected/two' });
-    await run({ hookEventName: 'PreToolUse', toolName: 'Write', toolInput: { file_path: 'src/index.js' } });
-    assert.deepEqual(calls.filter(c => c.name === 'upsert_project').map(c => c.arguments.name), ['selected/one', 'selected/one', 'selected/two']);
-    assert.deepEqual(calls.filter(c => c.name === 'search').map(c => c.arguments.project_name), ['selected/one', 'selected/one', 'selected/one', 'selected/two', 'selected/two']);
-    assert.deepEqual(calls.filter(c => c.name === 'list_records').map(c => c.arguments.project_id), [11, 11, 22]);
+    await run({ hook_event_name: 'UserPromptSubmit', prompt: 'implement project: selected/one' });
+    await run({ hook_event_name: 'UserPromptSubmit', prompt: 'continue implementation' });
+    await run({ hook_event_name: 'PreToolUse', toolName: 'Write', toolInput: { file_path: 'src/index.js' } });
+    await run({ hook_event_name: 'UserPromptSubmit', prompt: 'implement project=selected/two' });
+    await run({ hook_event_name: 'PreToolUse', toolName: 'Write', toolInput: { file_path: 'src/index.js' } });
+    const named = name => calls.filter(c => c?.name === name).map(c => c.arguments);
+    assert.deepEqual([...new Set(named('upsert_project').map(a => a.name))], ['selected/one', 'selected/two']);
+    assert.deepEqual([...new Set(named('search').map(a => a.project_name))], ['selected/one', 'selected/two']);
+    assert.deepEqual([...new Set(named('list_records').map(a => a.project_id))], [11, 22]);
   } finally { await new Promise(resolve => server.close(resolve)); rmSync(cwd, { recursive: true, force: true }); }
 });

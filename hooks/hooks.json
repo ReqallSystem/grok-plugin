@@ -1,5 +1,5 @@
 {
-  "description": "Reqall context retrieval and persistence for Grok Build.",
+  "description": "Reqall memory for Grok Build: recall before work, save before done.",
   "hooks": {
     "SessionStart": [
       {
@@ -7,8 +7,7 @@
           {
             "type": "command",
             "command": "node \"${GROK_PLUGIN_ROOT}/scripts/reqall-hook.mjs\"",
-            "timeout": 20,
-            "statusMessage": "Initializing Reqall memory"
+            "timeout": 5
           }
         ]
       }
@@ -19,34 +18,52 @@
           {
             "type": "command",
             "command": "node \"${GROK_PLUGIN_ROOT}/scripts/reqall-hook.mjs\"",
-            "timeout": 20,
-            "statusMessage": "Retrieving Reqall context"
+            "timeout": 20
           }
         ]
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|search_replace|Bash|run_terminal_command",
         "hooks": [
           {
             "type": "command",
             "command": "node \"${GROK_PLUGIN_ROOT}/scripts/reqall-hook.mjs\"",
-            "timeout": 15,
-            "statusMessage": "Checking Reqall path context"
+            "timeout": 10
           }
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|search_replace|Bash|run_terminal_command",
+        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|Bash|write|search_replace|hashline_edit|run_terminal_command|use_tool)$|reqall.*__",
         "hooks": [
           {
             "type": "command",
             "command": "node \"${GROK_PLUGIN_ROOT}/scripts/reqall-hook.mjs\"",
-            "timeout": 10,
-            "statusMessage": "Noting work for Reqall"
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${GROK_PLUGIN_ROOT}/scripts/reqall-hook.mjs\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${GROK_PLUGIN_ROOT}/scripts/reqall-hook.mjs\"",
+            "timeout": 5
           }
         ]
       }
@@ -57,29 +74,18 @@
           {
             "type": "command",
             "command": "node \"${GROK_PLUGIN_ROOT}/scripts/reqall-hook.mjs\"",
-            "timeout": 15,
-            "statusMessage": "Verifying Reqall persistence"
+            "timeout": 10
           }
         ]
       }
     ],
-    "SubagentStop": [
-      {
-        "matcher": "Plan|plan",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${GROK_PLUGIN_ROOT}/scripts/reqall-hook.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
+    "SessionEnd": [
       {
         "hooks": [
           {
             "type": "command",
             "command": "node \"${GROK_PLUGIN_ROOT}/scripts/reqall-hook.mjs\"",
-            "timeout": 10
+            "timeout": 1.5
           }
         ]
       }

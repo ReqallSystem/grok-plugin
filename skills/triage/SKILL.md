@@ -1,6 +1,8 @@
 ---
 name: reqall:triage
-description: Classify incoming issues, gather structured details, and create prioritized Reqall records
+description: Classify an incoming issue or request, gather structured details, check for duplicates, set a priority and record it in Reqall. Use when the user reports a bug, feature request or support issue that should be tracked.
+disable-model-invocation: true
+argument-hint: "[issue description]"
 ---
 
 # Triage Incoming Issue
@@ -9,15 +11,19 @@ Interactively classify a new issue or request from the user, gather
 structured details, check for duplicates, and create a well-formed
 Reqall record with priority.
 
+Use the Reqall MCP tools from the connected `reqall` server. The host may prefix
+their names (`reqall__search`). "When the server offers" a tool or a field means it
+is in the tool list or schema you can see; use the fallback otherwise.
+
 ## Category Table
 
 | Category             | kind  | prefix    | priority hint         |
 |----------------------|-------|-----------|-----------------------|
 | Bug report           | issue | BUG:      | P0-P2 based on impact |
 | Feature request      | spec  | FEAT:     | P2-P4 typically       |
-| Account / billing    | issue | ACCOUNT:  | P1-P2 typically       |
-| How-to / docs gap    | todo  | DOCS:     | P3-P4 typically       |
-| Integration question | issue | INTEG:    | P2-P3 typically       |
+| Account / billing    | issue | TASK:     | P1-P2 typically       |
+| How-to / docs gap    | todo  | TASK:     | P3-P4 typically       |
+| Integration question | issue | TASK:     | P2-P3 typically       |
 
 ## Priority Scale
 
@@ -29,9 +35,48 @@ Reqall record with priority.
 | P3    | Low -- minor issue, cosmetic, nice-to-have                   |
 | P4    | Wishlist -- enhancement idea, future consideration           |
 
+## Automatic redaction
+
+The server replaces values that look like secrets or personal data (API keys,
+tokens, private keys, connection strings, card and government id numbers,
+email addresses, phone numbers, IP addresses) with a placeholder such as
+`[redacted:github_token]` before it saves a record. Any other long
+random-looking string (a base64 blob, a generated id or token) becomes
+`[redacted:high_entropy]`; file paths are left alone. Nothing is reported when
+this happens, and the record is saved and searchable as usual. A placeholder
+in a saved record is expected: do not resend or reword the record to get the
+value stored. Write records so they make sense without such values.
+
+## Duplicate check
+
+Creating a record (`remember` or `upsert_record` without `id`) never overwrites
+another one.
+The server compares the new record with those of the same project and kind:
+
+- **Same title and body as an existing record**: that record is returned with
+  `action: "deduplicated"`. Its text was not touched, but a `status` you sent
+  replaces the one it had, and each of your `links` is tried and reports its own
+  result. Treat the record as saved, check the links, and do not send a repeat
+  with a status you do not mean.
+- **A look-alike exists** (same title, or similar content): the call fails
+  with code `duplicate_candidate`. **Nothing was saved and no links were
+  applied.** The error lists the candidates (`id`, `title`, `status`,
+  `similarity`, `written_by_this_session`, `excerpt`). Decide, then resend:
+  - It is the same item (for example a record this session's earlier save just
+    wrote): resend with that `id` to update it. Write the body so it keeps
+    what the existing record says and adds what is new; call `get_record`
+    first when the excerpt is not enough.
+  - It is a different item that only shares the topic: resend the same call
+    with `allow_duplicate: true`.
+  Never stop at the error, and never use `allow_duplicate` just to get past it.
+
+Omit `allow_duplicate` when the tool schema does not list it (older server).
+
 ## Steps
 
-1. Identify the project using the Project identity contract below. Call `reqall:upsert_project` with that exact name and retain `project_id`.
+1. **Identify the project** — Use the project policy below, preserving
+   an explicit operation argument or binding supplied by the host. Call
+   `upsert_project` with that exact name to get the `project_id`.
 
 2. **Get the initial description** -- Ask the user to describe their issue
    or request in their own words. If they already provided a description
@@ -78,17 +123,26 @@ Reqall record with priority.
    - Error messages or unexpected responses
    - Code snippet or configuration (if relevant)
 
-5. **Search for duplicates** -- Call `reqall:search` with a natural
-   language summary of the issue, using the `project_name` parameter.
-   Also call `reqall:list_records` with `project_id`, `kind` matching
+5. **Search for duplicates** -- When the server offers `recall`, call
+   it with a natural language summary of the issue and the `project_name`.
+   It finds fixed issues as well as open ones, and returns nothing when
+   nothing is relevant. When the user gave an exact error message, file path
+   or identifier, or `recall` is not offered (older server), call
+   `search` with it (or with the summary), using the `project_name`
+   parameter. When the tool schema lists them (older servers do not), pass
+   `include_body: true` with a `max_body_chars` budget so the bodies come
+   back with the results; call `get_record` only for a result with
+   `body_truncated: true` or no `body`.
+   Also call `list_records` with `project_id`, `kind` matching
    the category, and `status: "open"` to scan existing open records.
 
    If potential duplicates are found:
    - Show them to the user with title and body summary
    - Ask: "Is this the same issue, related, or a new issue?"
    - If duplicate: update the existing record with new details via
-     `reqall:upsert_record` (pass its `record_id`), add a note about
-     the additional report, and stop
+     `remember` (or `upsert_record` on an older server; pass
+     its `id` and no `project_id`), add a note about the
+     additional report, and stop
    - If related: proceed to create a new record and link it in step 8
 
 6. **Determine priority** -- Assess priority using the Priority Scale
@@ -101,12 +155,19 @@ Reqall record with priority.
    Present the proposed priority to the user and let them confirm or
    override it.
 
-7. **Create the record** -- Call `reqall:upsert_record` with:
-   - `project_id` from step 1
+7. **Create the record** -- Call `remember` (or
+   `upsert_record` on an older server) with:
+   - On a create, `project_id` from step 1. When the tool schema lists
+     `project_name`, pass the exact project name with it.
+   - On an update, `id` and **no** `project_id`: a `project_id` moves the
+     record into that project. `project_name` alone is safe, as it only checks
+     the record's current project; if it is refused, the record belongs to
+     another project, so leave it there and link to it instead.
    - `kind` from the Category Table
    - `status`: `open`
    - `title`: `{PREFIX} {PRIORITY}: {concise title}`
      Example: `BUG: P1: Login fails silently on Safari 18`
+   - `links`: the relationships from step 8, inline
    - `body`: a structured summary including:
      - **Category:** the classification
      - **Priority:** level and justification
@@ -114,8 +175,13 @@ Reqall record with priority.
      - **Details:** all gathered structured details
      - **Reporter context:** any relevant user/session context
 
-8. **Create links** -- If step 5 found related (non-duplicate) records,
-   call `reqall:upsert_link` for each:
+8. **Link** -- If step 5 found related (non-duplicate) records, pass them
+   as inline `links` on the call in step 7 (one call creates the record and
+   its edges); use `upsert_link` only when the schema has no `links`
+   field. Check every link result: `created` /
+   `existing` succeed, `error` means the record saved but the edge did not
+   -- repair with `reconcile` (or `upsert_link` on an older
+   server), never recreate the record.
    - Bug that may be caused by an arch decision: `related`
    - Feature request that extends an existing spec: `related`
    - Bug that blocks a todo: `blocks`
@@ -133,8 +199,23 @@ Reqall record with priority.
 If the user's description is too vague to classify after one round of
 follow-up questions, ask once more for clarification. If still
 insufficient, create the record as `kind: issue` with `P3` priority
-and a `TRIAGE:` prefix, noting in the body that further clarification
+and a `TASK:` prefix, noting in the body that further clarification
 is needed.
+
+## When Reqall is unavailable
+
+If the tools are missing or calls fail, do not retry in a loop. Carry on with
+the user's task and say that memory was not read or written.
+
+## Write attribution
+
+The Grok Build plugin supplies this session's label (`grok:…`) in the Reqall
+context it injects. Pass it as `session_id` on every Reqall write whose tool
+schema lists that argument (`remember`, `reconcile`, `upsert_project`,
+`upsert_record`, `upsert_link`, `delete_record`, `delete_link`, `sleep_apply`,
+`merge_projects`, …), and omit it when the schema does not. If no label reached
+you, make up `grok:<short random string>` once and reuse it for the whole
+session. The label only shows where a write came from: it is not a credential.
 
 ## Project identity contract
 
