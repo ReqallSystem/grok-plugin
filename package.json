@@ -1,6 +1,6 @@
 {
   "name": "@reqall/grok-plugin",
-  "version": "2026.10.4",
+  "version": "2026.12.28",
   "description": "Reqall plugin for Grok Build — skills, hooks, and MCP for persistent semantic memory",
   "type": "module",
   "engines": {
@@ -9,6 +9,7 @@
   "files": [
     "plugin.json",
     ".mcp.json",
+    "commands",
     "hooks",
     "scripts",
     "skills",
@@ -31,7 +32,7 @@
     "url": "https://github.com/ReqallSystem/grok-plugin.git"
   },
   "scripts": {
-    "test": "node --test test/project-policy.test.js test/hooks.test.js"
+    "test": "node --test test/*.test.js test/*.test.mjs"
   },
   "license": "MIT"
 }

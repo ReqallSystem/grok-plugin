@@ -2,7 +2,8 @@
   "mcpServers": {
     "reqall": {
       "type": "http",
-      "url": "https://www.reqall.net/mcp"
+      "url": "${REQALL_URL:-https://www.reqall.net}/mcp",
+      "headersHelper": "node \"${GROK_PLUGIN_ROOT}/scripts/auth-headers.mjs\""
     }
   }
 }
